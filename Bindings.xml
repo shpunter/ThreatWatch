@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="BOSSNAV_TOGGLE_THREAT" header="THREATWATCH">
+        ThreatWatch_Toggle()
+    </Binding>
+</Bindings>

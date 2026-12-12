@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: ThreatWatch
+## Notes: Threat window for every mob in combat (who it attacks, your threat on it), threat labels on enemy nameplates, tank mode and a lost-aggro alert. /threat
+## Version: 1.0
+## SavedVariables: ThreatWatchDB
+ThreatWatch_Core.lua
+ThreatWatch_Names.lua
+ThreatWatch_Role.lua
+ThreatWatch_Plates.lua
+ThreatWatch_AggroAlert.lua
+ThreatWatch_Read.lua
+ThreatWatch_Window.lua
+ThreatWatch_Commands.lua
