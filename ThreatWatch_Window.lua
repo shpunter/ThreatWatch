@@ -1,31 +1,37 @@
 -- Threat window: one row per enemy that is in combat near you.
 --
--- Each row starts with your own threat on the mob in percent, then its raid
--- mark, level ("L30"), name and health, and who it is attacking (the group
--- member at the top of its threat list, else its current target). The row is
--- coloured by the game's threat status:
+-- Each row starts with your own threat on the mob in percent (its raid mark
+-- sits outside the window, left of the row), then its name and health. The row itself is the mob's health bar (green for the health
+-- left, dark for the health lost, like the game's own); the threat number
+-- is light grey. The game's threat status (used for sorting, tank mode and
+-- the LOOSE label):
 --   grey   you are low on its list
 --   yellow you are above the tank and about to pull it
 --   orange it is attacking you but someone is close to taking it
 --   red    it is attacking you and stays on you
--- Mobs are sorted by your threat on them, highest first.
+-- Mobs are sorted by your threat on them, highest first. The mob you have
+-- targeted gets a gold border and a full health bar; the others' health
+-- bars are faded.
 --
 -- Under each row, a threat bar split into one block per group member, sized
 -- by their share of the mob's threat and coloured by class, highest first
 -- (/threat bars turns it on or off).
 --
 -- When the game hides the threat numbers from addons (secret values), the
--- addon cannot size or sort the blocks, but the game still draws hidden
--- values handed to it: the bar then shows one block per group member, in
--- group order, as wide as that member's percent of pulling the mob (100 =
--- holds it; each member can take up to 1/n of the bar), each block chained
--- to the end of the one before, and the first column still shows your percent. Sorting and the tank-mode
+-- addon cannot read, add or sort them, but the game still draws hidden
+-- values handed to it: the bar then shows one block per group member (in
+-- group order, or widest first when the drawn widths are readable), sized
+-- by the game to that member's share of everyone's
+-- percents together, so every mob's bar is the full width (the share is
+-- printed only when readable). If the game refuses that, each member gets
+-- up to 1/n of the bar, filled to their percent of pulling the mob. The
+-- first column still shows your percent. Sorting and the tank-mode
 -- "next in line" only work on numbers the addon can read.
 --
 -- Tank mode (switches on by itself when you tank, see ThreatWatch_Role.lua):
 -- loose mobs that attack someone else come first, lowest threat on top, then
--- the mobs you hold, shakiest first. On a mob you hold, the row shows who is
--- next in line and how close they are to pulling it, instead of your 100%.
+-- the mobs you hold, shakiest first. On a mob you hold, the first column
+-- shows how close the next in line is to pulling it, instead of your 100%.
 --
 -- Nearby enemies are only visible to addons through their nameplates, so
 -- enemy nameplates are switched on. Every unit read is guarded: whatever the
@@ -34,7 +40,6 @@ local ADDON, ns = ...
 -- from the files loaded before this one
 local CheckAggroLoss         = ns.CheckAggroLoss
 local CollectMobs            = ns.CollectThreatMobs
-local ColorName              = ns.ColorName
 local DB                     = ns.DB
 local IsSecret               = ns.IsSecret
 local SafeCall               = ns.SafeCall
@@ -50,20 +55,21 @@ local MAX_ROWS = 10
 local ROW_H = 18
 local BAR_H = 10               -- threat bar under each row
 local MAX_SEGS = 8             -- blocks in a bar; the rest are merged into one grey block
-local WIDTH = 350
-local BAR_W = WIDTH - 8
+local WIDTH = 360
+local PAD = 8                  -- inside the window border
+local TOP = 24                 -- title and its divider above the first row
+local BAR_W = WIDTH - 2 * PAD
+local CARD_IN = 3              -- the threat bar sits this far inside the row's border
+local TBAR_W = BAR_W - 2 * CARD_IN   -- threat bar width
 local UPDATE_EVERY = 0.2       -- seconds between refreshes
 local MARK_TEX = "Interface\\TargetingFrame\\UI-RaidTargetingIcons"
-
-local function Known(v)
-    if IsSecret(v) then return nil end
-    return v
-end
+local BAR_TEX = "Interface\\TargetingFrame\\UI-StatusBar"   -- the game's shaded bar look
 
 --------------------------------------------------------------------------
 -- Frame
 --------------------------------------------------------------------------
-local win = CreateFrame("Frame", "ThreatWatchWindow", UIParent)
+local win = CreateFrame("Frame", "ThreatWatchWindow", UIParent,
+    BackdropTemplateMixin and "BackdropTemplate" or nil)
 win:SetSize(WIDTH, 22)
 win:SetPoint("LEFT", UIParent, "CENTER", 220, 80)
 win:SetFrameStrata("MEDIUM")
@@ -87,67 +93,137 @@ local function RestorePosition()
     win:ClearAllPoints()
     win:SetPoint(p[1], UIParent, p[2], p[3], p[4])
 end
-local bg = win:CreateTexture(nil, "BACKGROUND")
-bg:SetAllPoints()
-bg:SetColorTexture(0, 0, 0, 0.55)
-win.title = win:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-win.title:SetPoint("TOPLEFT", win, "TOPLEFT", 6, -4)
+-- the game's tooltip frame: dark fill, grey-gold rounded border; a plain
+-- dark fill where the backdrop is not available
+local okB = win.SetBackdrop and pcall(win.SetBackdrop, win, {
+    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 16, edgeSize = 14,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 },
+})
+if okB then
+    win:SetBackdropColor(0.05, 0.05, 0.08, 0.85)
+    win:SetBackdropBorderColor(0.75, 0.65, 0.45, 1)
+else
+    local bg = win:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0, 0, 0, 0.7)
+end
+win.title = win:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+win.title:SetPoint("TOPLEFT", win, "TOPLEFT", PAD + 2, -7)
 win.title:SetText("Threat")
+-- a thin gold line under the title, fading out to the right
+win.rule = win:CreateTexture(nil, "ARTWORK")
+win.rule:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -(TOP - 4))
+win.rule:SetPoint("TOPRIGHT", win, "TOPRIGHT", -PAD, -(TOP - 4))
+win.rule:SetHeight(1)
+win.rule:SetColorTexture(1, 1, 1, 1)
+if not pcall(win.rule.SetGradient, win.rule, "HORIZONTAL",
+        CreateColor and CreateColor(1, 0.82, 0, 0.8), CreateColor and CreateColor(1, 0.82, 0, 0)) then
+    win.rule:SetColorTexture(1, 0.82, 0, 0.5)
+end
 
 local rows = {}
+-- A thin border with slightly rounded corners (the game's tooltip edge,
+-- drawn small) over the whole of `parent`; nil where backdrops are missing
+local ROUND_EDGE = "Interface\\Tooltips\\UI-Tooltip-Border"
+local ROUND_SIZE = 8           -- edge size: the smaller, the tighter the corners
+local function Rounded(parent, level, cr, cg, cb, ca)
+    if not BackdropTemplateMixin then return nil end
+    local f = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    f:SetAllPoints()
+    f:SetFrameLevel(level)
+    if not pcall(f.SetBackdrop, f, { edgeFile = ROUND_EDGE, edgeSize = ROUND_SIZE }) then
+        f:Hide()
+        return nil
+    end
+    f:SetBackdropBorderColor(cr, cg, cb, ca)
+    return f
+end
+
 for i = 1, MAX_ROWS do
     local r = CreateFrame("Frame", nil, win)
-    r:SetSize(WIDTH - 8, ROW_H)
-    -- row background tinted by your threat status (grey / yellow / orange / red)
+    r:SetSize(BAR_W, ROW_H)
+    -- the row is the mob's health bar, like the game's own: green for the
+    -- health left, dark for the health lost; pulled in 1 pixel so its
+    -- corners stay inside the rounded border
     r.tint = r:CreateTexture(nil, "BACKGROUND")
-    r.tint:SetAllPoints()
-    r.tint:SetColorTexture(0.15, 0.15, 0.15, 0.6)
-    -- mob health: a thin line along the bottom of the row, in the threat colour
+    r.tint:SetPoint("TOPLEFT", r, "TOPLEFT", 1, -1)
+    r.tint:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -1, 1)
+    r.tint:SetColorTexture(0.08, 0.08, 0.08, 0.85)
     r.hp = CreateFrame("StatusBar", nil, r)
-    r.hp:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 0, 0)
-    r.hp:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", 0, 0)
-    r.hp:SetHeight(2)
-    r.hp:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-    r.hp:SetStatusBarColor(0.2, 0.9, 0.2, 0.9)
+    r.hp:SetPoint("TOPLEFT", r, "TOPLEFT", 1, -1)
+    r.hp:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -1, 1)
+    r.hp:SetStatusBarTexture(BAR_TEX)
+    r.hp:SetStatusBarColor(0, 1, 0)
     r.hp:SetMinMaxValues(0, 1)
     r.hp:SetValue(1)
+    -- the texts on a layer above the health bar
+    r.fg = CreateFrame("Frame", nil, r)
+    r.fg:SetAllPoints()
+    r.fg:SetFrameLevel(r.hp:GetFrameLevel() + 1)
+    local function Text(template)
+        local fs = r.fg:CreateFontString(nil, "OVERLAY", template)
+        -- outlined, so it reads on green and on dark alike
+        local font, size = fs:GetFont()
+        if font then fs:SetFont(font, size, "OUTLINE") end
+        return fs
+    end
+    -- every row: a dark rounded border
+    r.edge = Rounded(r, r.fg:GetFrameLevel() + 1, 0.3, 0.3, 0.3, 0.9)
+    -- your current target: a gold rounded border over it; square gold
+    -- edges where the rounded one is not available
+    r.sel = Rounded(r, r.fg:GetFrameLevel() + 2, 1, 0.82, 0, 1)
+    if not r.sel then
+        r.sel = CreateFrame("Frame", nil, r)
+        r.sel:SetAllPoints()
+        r.sel:SetFrameLevel(r.fg:GetFrameLevel() + 2)
+        local function Edge(p1, p2, horiz)
+            local e = r.sel:CreateTexture(nil, "OVERLAY")
+            e:SetColorTexture(1, 0.82, 0, 1)
+            e:SetPoint(p1, r.sel, p1, 0, 0)
+            e:SetPoint(p2, r.sel, p2, 0, 0)
+            if horiz then e:SetHeight(1) else e:SetWidth(2) end
+        end
+        Edge("TOPLEFT", "TOPRIGHT", true)
+        Edge("BOTTOMLEFT", "BOTTOMRIGHT", true)
+        Edge("TOPLEFT", "BOTTOMLEFT", false)
+        Edge("TOPRIGHT", "BOTTOMRIGHT", false)
+    end
+    r.sel:Hide()
     -- first column: the threat number, in the threat colour
-    r.num = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    r.num = Text("GameFontNormalSmall")
     r.num:SetPoint("LEFT", r, "LEFT", 2, 0)
     r.num:SetWidth(34)
     r.num:SetJustifyH("RIGHT")
     r.mark = r:CreateTexture(nil, "OVERLAY")
     r.mark:SetSize(14, 14)
-    r.mark:SetPoint("LEFT", r, "LEFT", 40, 0)
+    -- outside the window, to the left of the row
+    r.mark:SetPoint("RIGHT", win, "LEFT", -3, 0)
+    r.mark:SetPoint("TOP", r, "TOP", 0, -(ROW_H - 14) / 2)
     r.mark:SetTexture(MARK_TEX)
-    -- mob level, coloured like the game's con colours (grey/green/yellow/orange/red)
-    r.level = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.level:SetPoint("LEFT", r, "LEFT", 57, 0)
-    r.level:SetWidth(26)
-    r.level:SetJustifyH("LEFT")
-    r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.name:SetPoint("LEFT", r, "LEFT", 84, 0)
-    r.name:SetWidth(100)
+    -- the same mark when its number is hidden: the game prints the icon itself
+    r.markText = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.markText:SetPoint("CENTER", r.mark, "CENTER", 0, 0)
+    r.name = Text("GameFontHighlightSmall")
+    r.name:SetPoint("LEFT", r, "LEFT", 42, 0)
+    r.name:SetWidth(BAR_W - 42 - 46)   -- up to the LOOSE text on the right
     r.name:SetJustifyH("LEFT")
     r.name:SetWordWrap(false)
-    r.holder = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.holder:SetPoint("LEFT", r.name, "RIGHT", 4, 0)
-    r.holder:SetWidth(110)
-    r.holder:SetJustifyH("LEFT")
-    r.holder:SetWordWrap(false)
-    r.pct = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    r.pct = Text("GameFontNormalSmall")
     r.pct:SetPoint("RIGHT", r, "RIGHT", -3, 0)
     r.pct:SetJustifyH("RIGHT")
     -- threat bar: one block per group member, sized by their share of the threat
     r.bar = CreateFrame("Frame", nil, r)
-    r.bar:SetPoint("TOPLEFT", r, "BOTTOMLEFT", 0, -1)
-    r.bar:SetSize(BAR_W, BAR_H)
+    r.bar:SetPoint("TOPLEFT", r, "BOTTOMLEFT", CARD_IN, -1)
+    r.bar:SetSize(TBAR_W, BAR_H)
     r.bar.bg = r.bar:CreateTexture(nil, "BACKGROUND")
     r.bar.bg:SetAllPoints()
-    r.bar.bg:SetColorTexture(0.1, 0.1, 0.1, 0.7)
+    r.bar.bg:SetColorTexture(0.04, 0.04, 0.04, 0.8)
     r.segs = {}
     for s = 1, MAX_SEGS do
         local seg = r.bar:CreateTexture(nil, "ARTWORK")
+        seg:SetTexture(BAR_TEX)
         seg:SetHeight(BAR_H)
         seg.label = r.bar:CreateFontString(nil, "OVERLAY")
         seg.label:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
@@ -160,8 +236,7 @@ for i = 1, MAX_ROWS do
     -- the same bar when the numbers are hidden: one bar per member, the game
     -- fills each to that member's percent, and each starts where the fill of
     -- the one before ends, so the blocks grow with the threat
-    r.slotBars = {}
-    for s = 1, MAX_SEGS do
+    local function SlotBar()
         local sb = CreateFrame("StatusBar", nil, r.bar)
         sb:SetHeight(BAR_H)
         sb:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
@@ -179,8 +254,24 @@ for i = 1, MAX_ROWS do
         sb.label:SetJustifyH("LEFT")
         sb.label:SetWordWrap(false)
         sb:Hide()
-        r.slotBars[s] = sb
+        return sb
     end
+    r.slotBars = {}     -- fallback: one 1/n slot per member
+    r.measure = {}      -- invisible, gapless chain: each fill as wide as the member's percent
+    r.normBars = {}     -- shown: each member's share of the measured total, full bar width
+    for s = 1, MAX_SEGS do
+        r.slotBars[s] = SlotBar()
+        local m = CreateFrame("StatusBar", nil, r.bar)
+        m:SetHeight(BAR_H)
+        m:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+        m:SetAlpha(0)
+        m:Hide()
+        r.measure[s] = m
+        r.normBars[s] = SlotBar()
+    end
+    -- spans the measured chain, from the bar's left edge to the last fill's end:
+    -- its width is the sum of everyone's percent, drawn by the game
+    r.span = CreateFrame("Frame", nil, r.bar)
     r:Hide()
     rows[i] = r
 end
@@ -189,17 +280,34 @@ local function BarsOn()
     return DB().threatBars ~= false
 end
 
--- Space taken by one row: the text line, plus the bar when it is on
+-- Space taken by one row: the health bar, plus the threat bar and the
+-- border below it when the threat bar is on
 local function RowStep()
-    return ROW_H + 2 + (BarsOn() and BAR_H + 1 or 0)
+    return ROW_H + 2 + (BarsOn() and BAR_H + 1 + CARD_IN or 0)
+end
+
+-- The row's borders (dark, and gold for your target) wrap the health bar
+-- and the threat bar under it as one card
+local function FitBorder(f, r, on)
+    if not f then return end
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", r, "TOPLEFT", 0, 0)
+    if on then
+        f:SetPoint("BOTTOMRIGHT", r.bar, "BOTTOMRIGHT", CARD_IN, -CARD_IN)
+    else
+        f:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", 0, 0)
+    end
 end
 
 local function LayoutRows()
     local step = RowStep()
+    local on = BarsOn()
     for i, r in ipairs(rows) do
         r:ClearAllPoints()
-        r:SetPoint("TOPLEFT", win, "TOPLEFT", 4, -18 - (i - 1) * step)
-        r.bar:SetShown(BarsOn())
+        r:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -TOP - (i - 1) * step)
+        r.bar:SetShown(on)
+        FitBorder(r.edge, r, on)
+        FitBorder(r.sel, r, on)
     end
 end
 
@@ -209,8 +317,17 @@ end
 --------------------------------------------------------------------------
 -- Drawing
 --------------------------------------------------------------------------
-local function SetMark(tex, idx)
-    idx = tonumber(Known(idx))
+local MARK_ICON = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_%d:14:14|t"
+
+local function SetMark(tex, idx, fs)
+    if fs then fs:SetText("") end
+    if IsSecret(idx) then
+        -- cannot be read or checked: hand it to the game to print as an icon
+        tex:Hide()
+        if fs and not pcall(fs.SetFormattedText, fs, MARK_ICON, idx) then fs:SetText("") end
+        return
+    end
+    idx = tonumber(idx)
     if not idx or idx < 1 or idx > 8 then tex:Hide() return end
     local n = idx - 1
     local col, row = n % 4, math.floor(n / 4)
@@ -218,73 +335,32 @@ local function SetMark(tex, idx)
     tex:Show()
 end
 
--- "32" in the con colour, "??" (red) for a boss or a mob far above you
-local function SetLevel(fs, level)
-    level = tonumber(Known(level))
-    if not level then fs:SetText("") return end
-    if level < 0 then
-        fs:SetText("L??")
-        fs:SetTextColor(1.0, 0.1, 0.1)
-        return
-    end
-    fs:SetText("L" .. tostring(level))
-    local okC, c = pcall(GetCreatureDifficultyColor or GetQuestDifficultyColor, level)
-    if okC and type(c) == "table" and c.r then
-        fs:SetTextColor(c.r, c.g, c.b)
-    else
-        fs:SetTextColor(1, 1, 1)
-    end
-end
 
-local function HolderText(r, t, tank)
-    if t.holder then
-        local okMe, isMe = pcall(UnitIsUnit, t.holder, "player")
-        if okMe and Known(isMe) then
-            local name, class
-            if tank and t.nextUnit then name, class = UnitNameClass(t.nextUnit) end
-            if name then
-                r.holder:SetText("|cffff4444YOU|r, next " .. ColorName(name, class, 12))
-            else
-                r.holder:SetText("|cffff4444on YOU|r")
-            end
-            return
-        end
-        local name, class = UnitNameClass(t.holder)
-        if name then
-            r.holder:SetText("on " .. ColorName(name, class, 12))
-            return
-        end
-    end
-    -- nobody known on top: show whatever the mob has targeted (the client may hide it)
-    local ok = pcall(function()
-        local name = UnitName(t.unit .. "target")
-        if IsSecret(name) or name then r.holder:SetText(name) else r.holder:SetText("") end
-    end)
-    if not ok then r.holder:SetText("?") end
-end
-
--- Row background, health line and percent text in the threat status colour;
--- grey background and green health line when the status is unknown;
--- pink in tank mode for a mob that is not on you
+-- The threat number is always light grey; the LOOSE text is in the threat
+-- status colour (pink in tank mode for a mob that is not on you)
+local NUM_COLOR = { 0.7, 0.7, 0.7 }
 local function Tint(r, status, loose)
+    r.num:SetTextColor(NUM_COLOR[1], NUM_COLOR[2], NUM_COLOR[3])
     local c = loose and LOOSE_COLOR or STATUS_COLOR[status or -1]
     if c then
-        r.tint:SetColorTexture(c[1] * 0.45, c[2] * 0.45, c[3] * 0.45, 0.75)
         r.pct:SetTextColor(c[1], c[2], c[3])
-        r.num:SetTextColor(c[1], c[2], c[3])
-        r.hp:SetStatusBarColor(c[1], c[2], c[3], 0.9)
     else
-        r.tint:SetColorTexture(0.15, 0.15, 0.15, 0.6)
         r.pct:SetTextColor(0.7, 0.7, 0.7)
-        r.num:SetTextColor(0.7, 0.7, 0.7)
-        r.hp:SetStatusBarColor(0.2, 0.9, 0.2, 0.9)
     end
 end
 
 -- One block per member, widest first. Each entry has a value and either a
 -- unit or a name and class (the preview). Past MAX_SEGS the rest are merged.
+local function HideSlots(r)
+    for s = 1, MAX_SEGS do
+        r.slotBars[s]:Hide()
+        r.normBars[s]:Hide()
+    end
+end
+
 local function DrawBar(r, list)
-    for _, sb in ipairs(r.slotBars) do sb:Hide() end
+    HideSlots(r)
+    for s = 1, MAX_SEGS do r.measure[s]:Hide() end
     local total = 0
     for _, e in ipairs(list or {}) do total = total + e.value end
     local blocks = {}
@@ -306,9 +382,9 @@ local function DrawBar(r, list)
         local seg, b = r.segs[s], blocks[s]
         if b and total > 0 then
             -- the last block takes what is left, so rounding leaves no gap
-            local w = (s == #blocks) and (BAR_W - x) or math.floor(BAR_W * b.value / total + 0.5)
-            w = math.max(1, math.min(w, BAR_W - x))
-            if w >= 1 and x < BAR_W then
+            local w = (s == #blocks) and (TBAR_W - x) or math.floor(TBAR_W * b.value / total + 0.5)
+            w = math.max(1, math.min(w, TBAR_W - x))
+            if w >= 1 and x < TBAR_W then
                 local name, class, cr, cg, cb = b.name, b.class, 0.5, 0.5, 0.5
                 if b.rest then
                     name = "+" .. b.count
@@ -322,7 +398,7 @@ local function DrawBar(r, list)
                 seg:ClearAllPoints()
                 seg:SetPoint("TOPLEFT", r.bar, "TOPLEFT", x + gap, 0)
                 seg:SetWidth(w - gap)
-                seg:SetColorTexture(cr * 0.8, cg * 0.8, cb * 0.8, 0.9)
+                seg:SetVertexColor(cr * 0.8, cg * 0.8, cb * 0.8, 0.9)
                 seg:Show()
                 -- the label only where the block is wide enough to read it
                 local share = math.floor(100 * b.value / total + 0.5)
@@ -351,20 +427,110 @@ local function DrawBar(r, list)
     end
 end
 
--- The bar when some numbers are hidden: one equal slot per member, in group
--- order, each filled by the game to the member's percent. Each entry has a
--- scaled percent (maybe hidden) and either a unit or a name and class (the
--- preview). The percents are never compared or computed here, only handed
--- to the game; anything it refuses leaves the slot empty or the label short.
+local function SlotColor(sb, e)
+    local name, class = e.name, e.class
+    if not name and e.unit then name, class = UnitNameClass(e.unit) end
+    local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    if c then
+        sb:SetStatusBarColor(c.r * 0.8, c.g * 0.8, c.b * 0.8, 0.9)
+    else
+        sb:SetStatusBarColor(0.5, 0.5, 0.5, 0.9)
+    end
+    return name
+end
+
+-- The hidden bar at full width, each member's block their share of the
+-- total. The addon cannot add hidden percents, but the game can draw them:
+-- the invisible measure chain lays every percent end to end, r.span's width
+-- is then their sum, and each shown bar is filled to (its fill / that sum).
+-- Widths come from the layout, so they may trail the values by one refresh.
+-- Returns false when the game refuses any step; the caller then falls back.
+local MEASURE_MAX = 300        -- a percent above this is cut (pulling is at 110/130)
+local function DrawNormalized(r, slots, n)
+    for s = 1, MAX_SEGS do
+        local m, e = r.measure[s], slots[s]
+        if e and s <= n then
+            m:ClearAllPoints()
+            if s == 1 then
+                m:SetPoint("TOPLEFT", r.bar, "TOPLEFT", 0, 0)
+            else
+                m:SetPoint("TOPLEFT", r.measure[s - 1]:GetStatusBarTexture(), "TOPRIGHT", 0, 0)
+            end
+            m:SetWidth(TBAR_W)
+            m:SetMinMaxValues(0, MEASURE_MAX)
+            if not pcall(m.SetValue, m, e.scaled) then m:SetValue(0) end
+            m:Show()
+        else
+            m:Hide()
+        end
+    end
+    r.span:ClearAllPoints()
+    r.span:SetPoint("TOPLEFT", r.bar, "TOPLEFT", 0, 0)
+    r.span:SetPoint("BOTTOMRIGHT", r.measure[n]:GetStatusBarTexture(), "BOTTOMRIGHT", 0, 0)
+
+    local total = r.span:GetWidth()
+    if total == nil then return false end
+    -- a readable total of 0 means nothing is laid out yet
+    if not IsSecret(total) and not (total > 0) then return false end
+    local width = TBAR_W - (n - 1)   -- room for the 1 pixel gaps
+    -- widest first, but only when every width can be read and compared;
+    -- hidden widths keep the group order
+    local widths, order, readable = {}, {}, true
+    for s = 1, n do
+        widths[s] = r.measure[s]:GetStatusBarTexture():GetWidth()
+        order[s] = s
+        if IsSecret(widths[s]) or type(widths[s]) ~= "number" then readable = false end
+    end
+    if readable then
+        table.sort(order, function(a, b)
+            if widths[a] ~= widths[b] then return widths[a] > widths[b] end
+            return a < b
+        end)
+    end
+    for s = 1, n do
+        local sb, e = r.normBars[s], slots[order[s]]
+        local w = widths[order[s]]
+        sb:ClearAllPoints()
+        if s == 1 then
+            sb:SetPoint("TOPLEFT", r.bar, "TOPLEFT", 0, 0)
+        else
+            sb:SetPoint("TOPLEFT", r.normBars[s - 1]:GetStatusBarTexture(), "TOPRIGHT", 1, 0)
+        end
+        sb:SetWidth(width)
+        sb:SetMinMaxValues(0, total)
+        sb:SetValue(w)
+        local name = SlotColor(sb, e)
+        -- the share as a number only when the game lets the addon read it
+        local text = name or ""
+        if not IsSecret(w) and not IsSecret(total) and type(w) == "number" then
+            local share = math.floor(100 * w / total + 0.5)
+            text = name and string.format("%d%% %s", share, name) or (share .. "%")
+        end
+        sb.label:SetText(text)
+        sb:Show()
+    end
+    return true
+end
+
+-- The bar when some numbers are hidden. Each entry has a scaled percent
+-- (maybe hidden) and either a unit or a name and class (the preview). The
+-- percents are never compared or computed here, only handed to the game.
+-- Normally drawn at full width by DrawNormalized; if the game refuses, one
+-- equal slot per member in group order, each filled to the member's percent.
 local function DrawSlots(r, slots)
     for s = 1, MAX_SEGS do
         r.segs[s]:Hide()
         r.segs[s].label:Hide()
     end
+    HideSlots(r)
     local n = math.min(#slots, MAX_SEGS)
+    if n == 0 then return end
+    local okN, drawn = pcall(DrawNormalized, r, slots, n)
+    if okN and drawn then return end
+    for s = 1, MAX_SEGS do r.normBars[s]:Hide() end
     -- every member's bar spans the whole bar and runs to 100 per member, so
     -- n members all at 100 fill it exactly (less the 1 pixel gaps)
-    local width = BAR_W - math.max(0, n - 1)
+    local width = TBAR_W - math.max(0, n - 1)
     for s = 1, MAX_SEGS do
         local sb, e = r.slotBars[s], slots[s]
         if e and s <= n then
@@ -377,14 +543,7 @@ local function DrawSlots(r, slots)
             end
             sb:SetWidth(width)
             sb:SetMinMaxValues(0, 100 * n)
-            local name, class = e.name, e.class
-            if not name and e.unit then name, class = UnitNameClass(e.unit) end
-            local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-            if c then
-                sb:SetStatusBarColor(c.r * 0.8, c.g * 0.8, c.b * 0.8, 0.9)
-            else
-                sb:SetStatusBarColor(0.5, 0.5, 0.5, 0.9)
-            end
+            local name = SlotColor(sb, e)
             if not pcall(sb.SetValue, sb, e.scaled) then sb:SetValue(0) end
             -- the block's width is unknown here: the label is cut where it ends
             local okL
@@ -401,16 +560,49 @@ local function DrawSlots(r, slots)
     end
 end
 
+-- Gold border and full health and threat bars when the mob is your target;
+-- the others get faded bars. A hidden answer cannot be checked here, but
+-- the game can still set the border and the fade by it.
+local OTHER_HP_ALPHA = 0.25    -- health and threat bars of a mob that is not your target
+local function SetTargeted(r, unit)
+    local ok, same = pcall(UnitIsUnit, unit, "target")
+    if not ok then
+        r.sel:Hide()
+        r.hp:SetAlpha(OTHER_HP_ALPHA)
+        r.bar:SetAlpha(OTHER_HP_ALPHA)
+        return
+    end
+    if IsSecret(same) then
+        r.sel:Show()
+        local canFade = r.sel.SetAlphaFromBoolean ~= nil
+        if not (canFade and pcall(r.sel.SetAlphaFromBoolean, r.sel, same, 1, 0)) then
+            r.sel:Hide()
+        end
+        for _, f in ipairs({ r.hp, r.bar }) do
+            if not (canFade and pcall(f.SetAlphaFromBoolean, f, same, 1, OTHER_HP_ALPHA)) then
+                f:SetAlpha(1)
+            end
+        end
+        return
+    end
+    r.sel:SetAlpha(1)
+    r.sel:SetShown(same == true)
+    r.hp:SetAlpha(same == true and 1 or OTHER_HP_ALPHA)
+    r.bar:SetAlpha(same == true and 1 or OTHER_HP_ALPHA)
+end
+
 local function DrawRow(r, t, tank)
-    pcall(function() SetMark(r.mark, GetRaidTargetIndex(t.unit)) end)
+    SetTargeted(r, t.unit)
+    if not pcall(function() SetMark(r.mark, GetRaidTargetIndex(t.unit), r.markText) end) then
+        r.mark:Hide()
+        r.markText:SetText("")
+    end
     if not pcall(function() r.name:SetText(UnitName(t.unit)) end) then r.name:SetText("?") end
-    if not pcall(function() SetLevel(r.level, UnitLevel(t.unit)) end) then r.level:SetText("") end
     local okHp = pcall(function()
         r.hp:SetMinMaxValues(0, UnitHealthMax(t.unit))
         r.hp:SetValue(UnitHealth(t.unit))
     end)
     r.hp:SetShown(okHp)
-    HolderText(r, t, tank)
     local loose = tank and (t.myStatus or 0) < 2 and (t.myStatus ~= nil or t.holder ~= nil or t.onList)
     Tint(r, t.myStatus, loose)
     -- first column: the threat number; last column: LOOSE for a mob not on you
@@ -446,7 +638,7 @@ local function Draw(mobs, tank)
     local extra = #mobs - n
     local title = tank and "Threat - tank" or "Threat"
     win.title:SetText(extra > 0 and string.format("%s  (+%d more)", title, extra) or title)
-    win:SetHeight(20 + n * RowStep() + 2)
+    win:SetHeight(TOP + n * RowStep() + PAD - 2)
     win:Show()
 end
 
@@ -481,9 +673,11 @@ local function DrawTest()
         local f, r = fake[i], rows[i]
         if f then
             r.name:SetText(f[1])
-            SetLevel(r.level, f[7])
-            SetMark(r.mark, f[2])
-            r.holder:SetText(f[3])
+            SetMark(r.mark, f[2], r.markText)
+            r.sel:SetAlpha(1)
+            r.sel:SetShown(i == 1)   -- the first one as your target
+            r.hp:SetAlpha(i == 1 and 1 or OTHER_HP_ALPHA)
+            r.bar:SetAlpha(i == 1 and 1 or OTHER_HP_ALPHA)
             r.num:SetText(string.format("%d%%", f[4]))
             r.pct:SetText("")
             Tint(r, f[5])
@@ -499,7 +693,7 @@ local function DrawTest()
         end
     end
     win.title:SetText("Threat  (preview)")
-    win:SetHeight(20 + #fake * RowStep() + 2)
+    win:SetHeight(TOP + #fake * RowStep() + PAD - 2)
     win:Show()
 end
 
@@ -518,7 +712,9 @@ driver:SetScript("OnUpdate", function(_, dt)
     elapsed = elapsed + dt
     if elapsed < UPDATE_EVERY then return end
     elapsed = 0
-    if GetTime() < testUntil then return end
+    -- the preview is redrawn too: the full-width hidden bar needs the layout
+    -- of the refresh before
+    if GetTime() < testUntil then SafeCall(DrawTest) return end
     if not DB().threat then
         if win:IsShown() then win:Hide() end
         SafeCall(HideThreatPlates)
