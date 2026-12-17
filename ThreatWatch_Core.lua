@@ -5,7 +5,8 @@
 --   ThreatWatch_Core.lua        these helpers and the saved settings
 --   ThreatWatch_Names.lua       group member name and class, coloured name with class icon
 --   ThreatWatch_Role.lua        is the player tanking: group role, spec, stance or Righteous Fury
---   ThreatWatch_Plates.lua      threat label under each enemy nameplate health bar
+--   ThreatWatch_Bar.lua         threat bar: one class-coloured block per member, by their share
+--   ThreatWatch_Plates.lua      threat bar and label under each enemy nameplate health bar
 --   ThreatWatch_AggroAlert.lua  tank alert: a mob that was attacking you turns to someone else
 --   ThreatWatch_Read.lua        reading the mobs: who is on each threat list, your threat, sort order
 --   ThreatWatch_Window.lua      threat window: every mob in combat, who it attacks, your threat on it

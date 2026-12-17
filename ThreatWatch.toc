@@ -6,6 +6,7 @@
 ThreatWatch_Core.lua
 ThreatWatch_Names.lua
 ThreatWatch_Role.lua
+ThreatWatch_Bar.lua
 ThreatWatch_Plates.lua
 ThreatWatch_AggroAlert.lua
 ThreatWatch_Read.lua

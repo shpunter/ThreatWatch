@@ -38,8 +38,8 @@ local HELP = {
     "  /threat          toggle the threat window: every mob in combat, who it attacks, your threat % (also a keybind)",
     "  /threat test     show the threat window with made-up mobs for 30 seconds; drag it with the mouse to move it",
     "  /threat reset    put the threat window back at its starting spot",
-    "  /threat plates   turn the threat label next to each enemy health bar on or off",
-    "  /threat bars     turn the threat bar under each mob on or off: one block per member, sized by their threat",
+    "  /threat plates   turn the threat bar and label under each enemy nameplate on or off",
+    "  /threat bars     turn the threat bar under each mob (window and nameplates) on or off: one block per member, sized by their threat",
     "  /threat tank     tank mode: auto (found from role, stance or Righteous Fury) -> always on -> off",
     "  /threat alert    tank mode: warning and sound when a mob turns from you to someone else (on/off)",
     "  /threat debug    print the raw threat values the game gives for each mob in view",
@@ -58,7 +58,7 @@ local function ThreatCommand(rest)
         DB().threatBars = (DB().threatBars == false)
         Print("Threat bars under each mob " .. (DB().threatBars and "on" or "off") .. ".")
     elseif rest == "plates" then
-        Print("Threat labels on enemy nameplates " .. (ToggleThreatPlates() and "on" or "off") .. ".")
+        Print("Threat bars and labels on enemy nameplates " .. (ToggleThreatPlates() and "on" or "off") .. ".")
     elseif rest == "tank" then
         local mode = CycleTankMode()
         local tank, why = PlayerIsTank()
