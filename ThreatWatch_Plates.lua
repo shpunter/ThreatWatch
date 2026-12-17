@@ -1,16 +1,26 @@
--- Threat label under each enemy nameplate's health bar.
+-- Threat bar and label under each enemy nameplate's health bar.
 --
 -- The threat window (ThreatWatch_Window.lua) scans the mobs and hands them here
--- every refresh. Each mob in combat gets a short coloured label centred under
--- its health bar, in the same colours as the window:
+-- every refresh. Each mob in combat gets, under its health bar, the same
+-- threat bar as its row in the window (one class-coloured block per member,
+-- sized by their share; ThreatWatch_Bar.lua), thinner and without names, and
+-- under that a short coloured label, in the same colours as the window:
 --   normal:  "72%"            your threat on it
 --   tank:    "next 87%"       a mob you hold: how close the next one is
 --            "LOOSE 12%"      a mob on someone else: your threat on it
--- "?" when the client hides the numbers. /threat plates turns it off.
+-- "?" when the client hides the numbers. /threat plates turns both off,
+-- /threat bars turns the bar off here and in the window.
 local ADDON, ns = ...
 -- from the files loaded before this one
+local CreateThreatBar        = ns.CreateThreatBar
 local DB                     = ns.DB
+local DrawThreatBarFor       = ns.DrawThreatBarFor
 local IsSecret               = ns.IsSecret
+local SetThreatBarWidth      = ns.SetThreatBarWidth
+local ThreatBarsOn           = ns.ThreatBarsOn
+
+local BAR_H = 6                -- threat bar under the nameplate's health bar
+local BAR_W = 110              -- its width when the health bar's cannot be read
 
 -- threat status 0..3 -> colour (also used by the threat window)
 local STATUS_COLOR = {
@@ -21,7 +31,7 @@ local STATUS_COLOR = {
 }
 local LOOSE_COLOR = { 1.0, 0.3, 1.0 }   -- tank mode: a mob that is not on you
 
-local labels = {}   -- nameplate frame -> label frame
+local labels = {}   -- nameplate frame -> frame holding its threat bar and label
 
 local function PlateOf(unit)
     if not (C_NamePlate and C_NamePlate.GetNamePlateForUnit) then return nil end
@@ -46,16 +56,50 @@ local function LabelFor(plate)
     local l = labels[plate]
     if l then return l end
     l = CreateFrame("Frame", nil, plate)
-    l:SetSize(90, 14)
-    -- under the health bar, centred, clear of the game's level badge on the right
-    l:SetPoint("TOP", Anchor(plate), "BOTTOM", 0, -2)
+    -- under the health bar, as wide as it
+    local anchor = Anchor(plate)
+    l:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -1)
+    l:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -1)
+    l:SetHeight(BAR_H + 15)
     l:SetFrameLevel((plate:GetFrameLevel() or 0) + 10)
+    l.bar = CreateThreatBar(l, BAR_W, BAR_H, false)
+    l.bar:SetPoint("TOPLEFT", l, "TOPLEFT", 0, 0)
+    l.bar:Hide()
     l.text = l:CreateFontString(nil, "OVERLAY")
     l.text:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
-    l.text:SetPoint("TOP", l, "TOP", 0, 0)
     l.text:SetJustifyH("CENTER")
     labels[plate] = l
     return l
+end
+
+-- the health bar's width, for the threat bar under it
+local function PlateWidth(l)
+    local ok, w = pcall(l.GetWidth, l)
+    if ok and not IsSecret(w) and type(w) == "number" and w > 8 then
+        return math.floor(w + 0.5)
+    end
+    return BAR_W
+end
+
+-- the threat bar under the health bar, the label under the bar (or right
+-- under the health bar when there is no bar); false when neither is drawn
+local function DrawPlate(l, t, text, c)
+    local hasBar = false
+    if ThreatBarsOn() then
+        SetThreatBarWidth(l.bar, PlateWidth(l))
+        hasBar = DrawThreatBarFor(l.bar, t)
+    end
+    l.bar:SetShown(hasBar)
+    l.text:ClearAllPoints()
+    if hasBar then
+        l.text:SetPoint("TOP", l.bar, "BOTTOM", 0, -1)
+    else
+        l.text:SetPoint("TOP", l, "TOP", 0, -1)
+    end
+    c = c or STATUS_COLOR[0]
+    l.text:SetText(text or "")
+    l.text:SetTextColor(c[1], c[2], c[3])
+    return hasBar or text ~= nil
 end
 
 local function Pct(v)
@@ -92,14 +136,8 @@ local function UpdateThreatPlates(mobs, tank)
     for _, t in ipairs(mobs or {}) do
         local plate = PlateOf(t.unit)
         if plate then
-            local text, c = LabelText(t, tank)
-            if text then
-                local l = LabelFor(plate)
-                c = c or STATUS_COLOR[0]
-                l.text:SetText(text)
-                l.text:SetTextColor(c[1], c[2], c[3])
-                l:Show()
-            end
+            local l = LabelFor(plate)
+            l:SetShown(DrawPlate(l, t, LabelText(t, tank)))
         end
     end
 end
